@@ -1,4 +1,4 @@
-"""Tests for home-relative workspace expansion in report and log-decision commands."""
+"""Tests for home-relative workspace expansion in doctor, report, and log-decision commands."""
 
 from __future__ import annotations
 
@@ -66,3 +66,57 @@ def test_log_decision_expands_home_and_preserves_existing_unicode_entries(tmp_pa
     assert "Poprzednia decyzja 中文" in content
     assert "**Decision:** Use SQLite" in content
     assert "**Rationale:** Prostszy deployment zażółć" in content
+
+
+def test_doctor_expands_home_relative_and_preserves_relative_and_absolute(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from unittest.mock import patch
+
+    fake_home = tmp_path / "home"
+    fake_cwd = tmp_path / "cwd"
+    home_ws = fake_home / "demo"
+    rel_ws = fake_cwd / "rel-proj"
+    abs_ws = tmp_path / "abs-proj"
+    for d in (home_ws, rel_ws, abs_ws):
+        d.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.chdir(fake_cwd)
+
+    cases = [
+        ("~/demo", home_ws.resolve()),
+        ("rel-proj", rel_ws.resolve()),
+        (str(abs_ws), abs_ws.resolve()),
+    ]
+    for workspace_arg, expected_path in cases:
+        seen_env_paths: list[Path] = []
+        seen_knowledge_paths: list[Path] = []
+        seen_provider_calls: list[tuple[Path, bool]] = []
+
+        def fake_load_env(path: Path):
+            seen_env_paths.append(path)
+            return True, {"RB_HOST_RUNNER": "codex"}, False
+
+        def fake_knowledge(path: Path):
+            seen_knowledge_paths.append(path)
+            return "✓", "indexed (mock)"
+
+        def fake_provider(path: Path, values, routes, *, enabled: bool):
+            seen_provider_calls.append((path, enabled))
+            return "✓", "offline (mock)"
+
+        with (
+            patch("rb_cli.cli._engine_is_available", return_value=(True, "ok")),
+            patch("rb_cli.cli._load_workspace_env", side_effect=fake_load_env),
+            patch("rb_cli.cli._knowledge_health", side_effect=fake_knowledge),
+            patch("rb_cli.cli._check_provider", side_effect=fake_provider),
+        ):
+            result = runner.invoke(app, ["doctor", "--workspace", workspace_arg])
+
+        assert result.exit_code == 0, result.output
+        assert seen_env_paths == [expected_path]
+        assert seen_knowledge_paths == [expected_path]
+        assert seen_provider_calls == [(expected_path, False)]
+        assert not (fake_cwd / "~").exists()
