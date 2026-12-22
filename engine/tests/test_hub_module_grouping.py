@@ -261,3 +261,62 @@ def test_classify_file_matches_test_directory_components(
 ) -> None:
     """Test directory detection should check exact parent path components."""
     assert _classify_file(path_cls(raw_path), "def helper():\n    return 1\n") == expected
+
+
+@pytest.mark.parametrize("ancestor", ["tests", "test"])
+def test_load_module_files_ignores_test_ancestors_above_checkout(
+    tmp_path: Path,
+    ancestor: str,
+) -> None:
+    """Checkout ancestor directories named test/tests must not mark prod files as tests."""
+    prod_source = (
+        "def calculate_total(items: list[int]) -> int:\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        total += item\n"
+        "    return total\n"
+    )
+    ts_helper = (
+        "export function helper(value: number): number {\n"
+        "    return value + 1;\n"
+        "}\n"
+    )
+
+    ordinary_ws = tmp_path / "projects" / "shop"
+    ancestor_ws = tmp_path / ancestor / "shop"
+
+    for ws in (ordinary_ws, ancestor_ws):
+        _write_text(ws / "src" / "service.py", prod_source)
+        _write_text(ws / "src" / "test_service.py", prod_source)
+        _write_text(ws / "src" / "tests" / "helper.py", prod_source)
+        _write_text(ws / "src" / "__tests__" / "helper.ts", ts_helper)
+        _write_text(ws / "tests" / "service.py", prod_source)
+        _write_text(ws / "entry.py", prod_source)
+
+    ordinary_src = {f.rel_path: f for f in load_module_files(ordinary_ws / "src", ordinary_ws)}
+    ancestor_src = {f.rel_path: f for f in load_module_files(ancestor_ws / "src", ancestor_ws)}
+
+    # Production file under src/ has identical classification and effective tokens
+    assert ordinary_src["src/service.py"].category == "implementation"
+    assert ancestor_src["src/service.py"].category == "implementation"
+    assert ancestor_src["src/service.py"].raw_tokens > 0
+    assert ancestor_src["src/service.py"].effective_tokens == ordinary_src["src/service.py"].effective_tokens
+    assert ancestor_src["src/service.py"].effective_tokens == ancestor_src["src/service.py"].raw_tokens
+
+    # Genuine in-workspace test folder, filename convention, and semantic test detection preserved
+    for rel_path in ("src/test_service.py", "src/tests/helper.py", "src/__tests__/helper.ts"):
+        assert ordinary_src[rel_path].category == "test"
+        assert ancestor_src[rel_path].category == "test"
+        assert ancestor_src[rel_path].effective_tokens == int(ancestor_src[rel_path].raw_tokens * 0.3)
+
+    # Top-level in-workspace tests/ folder remains test
+    ancestor_tests = {f.rel_path: f for f in load_module_files(ancestor_ws / "tests", ancestor_ws)}
+    assert ancestor_tests["tests/service.py"].category == "test"
+    assert ancestor_tests["tests/service.py"].effective_tokens == int(ancestor_tests["tests/service.py"].raw_tokens * 0.3)
+
+    # Workspace-root production file also ignores checkout ancestors
+    ordinary_root = {f.rel_path: f for f in load_module_files(ordinary_ws, ordinary_ws)}
+    ancestor_root = {f.rel_path: f for f in load_module_files(ancestor_ws, ancestor_ws)}
+    assert ordinary_root["entry.py"].category == "implementation"
+    assert ancestor_root["entry.py"].category == "implementation"
+    assert ancestor_root["entry.py"].effective_tokens == ordinary_root["entry.py"].effective_tokens
